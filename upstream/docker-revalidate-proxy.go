@@ -23,7 +23,7 @@ type namedTransport struct {
 type manifestFallbackTransport struct {
 	direct  http.RoundTripper
 	proxies []namedTransport
-	choose  func(int) int
+	shuffle func(int) []int
 }
 
 func newManifestFallbackTransport(direct *http.Transport, rawProxyList string) (*manifestFallbackTransport, error) {
@@ -65,22 +65,28 @@ func (transport *manifestFallbackTransport) RoundTrip(req *http.Request) (*http.
 		return resp, err
 	}
 
-	choose := transport.choose
-	if choose == nil {
-		choose = rand.Intn
+	shuffle := transport.shuffle
+	if shuffle == nil {
+		shuffle = rand.Perm
 	}
-	proxy := transport.proxies[choose(len(transport.proxies))]
-	logger.Printf("manifest upstream rate limited; retrying through proxy %s", proxy.name)
+	for _, proxyIndex := range shuffle(len(transport.proxies)) {
+		proxy := transport.proxies[proxyIndex]
+		logger.Printf("manifest upstream rate limited; retrying through proxy %s", proxy.name)
 
-	proxyResp, proxyErr := proxy.transport.RoundTrip(req.Clone(req.Context()))
-	if proxyErr != nil {
-		logger.Printf("manifest proxy %s failed: %v", proxy.name, proxyErr)
-		return resp, nil
+		proxyResp, proxyErr := proxy.transport.RoundTrip(req.Clone(req.Context()))
+		if proxyErr != nil {
+			logger.Printf("manifest proxy %s failed: %v", proxy.name, proxyErr)
+			continue
+		}
+		if resp.Body != nil {
+			resp.Body.Close()
+		}
+		resp = proxyResp
+		if resp.StatusCode != http.StatusTooManyRequests {
+			return resp, nil
+		}
 	}
-	if resp.Body != nil {
-		resp.Body.Close()
-	}
-	return proxyResp, nil
+	return resp, nil
 }
 
 type RevalidateWithHEAD struct {
