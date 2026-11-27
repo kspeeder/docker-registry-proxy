@@ -1,4 +1,4 @@
-# Docker Hub registry proxy entrypoint.
+# Spartan Caddy entrypoint for the Docker Hub registry proxy.
 registry.istoreos.com registry.istoreos.com.cf.linkease.com {
 	tls /etc/caddy/ssl/istoreos.com/istoreos.com.pem /etc/caddy/ssl/istoreos.com/istoreos.com.key
 	log {

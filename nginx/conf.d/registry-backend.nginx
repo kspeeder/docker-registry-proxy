@@ -1,3 +1,4 @@
+# Spartan internal Nginx entrypoint for the Docker Hub registry proxy.
 user www-data;
 worker_processes auto;
 pid /run/kspeeder-registry-backend.pid;
