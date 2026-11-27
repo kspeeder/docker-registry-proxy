@@ -153,3 +153,29 @@ func TestManifestProxyFailureReturnsOriginal429(t *testing.T) {
 		t.Fatal("original 429 response body was closed after proxy failed")
 	}
 }
+
+func TestManifestProxyListBuildsSanitizedTransports(t *testing.T) {
+	direct := http.DefaultTransport.(*http.Transport).Clone()
+	transport, err := newManifestFallbackTransport(direct, "socks5://registry-user:very-secret@proxy-one:1080,\n socks5h://proxy-two:2080")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if len(transport.proxies) != 2 {
+		t.Fatalf("proxy count = %d, want 2", len(transport.proxies))
+	}
+	if transport.proxies[0].name != "socks5://proxy-one:1080" {
+		t.Fatalf("first proxy name = %q, want sanitized host", transport.proxies[0].name)
+	}
+	if strings.Contains(transport.proxies[0].name, "registry-user") || strings.Contains(transport.proxies[0].name, "very-secret") {
+		t.Fatalf("proxy name leaked credentials: %q", transport.proxies[0].name)
+	}
+}
+
+func TestManifestProxyListRejectsUnsupportedScheme(t *testing.T) {
+	direct := http.DefaultTransport.(*http.Transport).Clone()
+	_, err := newManifestFallbackTransport(direct, "ftp://proxy.example:21")
+	if err == nil {
+		t.Fatal("unsupported proxy scheme was accepted")
+	}
+}
