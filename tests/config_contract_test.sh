@@ -2,12 +2,17 @@
 set -eu
 
 repo_dir=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
-caddy_config="$repo_dir/caddy/registry.istoreos.com.caddy"
-nginx_config="$repo_dir/nginx/registry-backend.nginx"
+config_dir="$repo_dir/nginx/conf.d"
+legacy_config="$config_dir/registry.istoreos.com.conf"
+caddy_config="$config_dir/registry.istoreos.com.caddy"
+nginx_config="$config_dir/registry-backend.nginx"
 
+test -f "$legacy_config"
 test -f "$caddy_config"
 test -f "$nginx_config"
 
+grep -Fq 'listen 443 ssl http2;' "$legacy_config"
+grep -Fq 'include ssl/cf_any_istoreos.com/cf_any_istoreos.com.nginx.conf;' "$legacy_config"
 grep -Fq 'reverse_proxy 127.0.0.1:9080' "$caddy_config"
 grep -Fq 'output file /var/log/caddy/registry.istoreos.com.log' "$caddy_config"
 
