@@ -33,10 +33,12 @@ func response(status int, body io.ReadCloser) *http.Response {
 	}
 }
 
-func TestManifest429RetriesThroughSelectedProxy(t *testing.T) {
+func TestManifest429RetriesProxiesInShuffledOrder(t *testing.T) {
 	directCalls := 0
-	proxyCalls := []int{0, 0}
+	proxyCalls := []int{0, 0, 0}
+	var callOrder []int
 	directBody := &closeRecorder{Reader: strings.NewReader("rate limited")}
+	firstProxyBody := &closeRecorder{Reader: strings.NewReader("still rate limited")}
 
 	transport := &manifestFallbackTransport{
 		direct: roundTripFunc(func(req *http.Request) (*http.Response, error) {
@@ -46,18 +48,25 @@ func TestManifest429RetriesThroughSelectedProxy(t *testing.T) {
 		proxies: []namedTransport{
 			{name: "socks5://proxy-one:1080", transport: roundTripFunc(func(req *http.Request) (*http.Response, error) {
 				proxyCalls[0]++
+				callOrder = append(callOrder, 0)
 				return response(http.StatusOK, http.NoBody), nil
 			})},
 			{name: "socks5://proxy-two:1080", transport: roundTripFunc(func(req *http.Request) (*http.Response, error) {
 				proxyCalls[1]++
-				return response(http.StatusOK, http.NoBody), nil
+				callOrder = append(callOrder, 1)
+				return response(http.StatusInternalServerError, http.NoBody), nil
+			})},
+			{name: "socks5://proxy-three:1080", transport: roundTripFunc(func(req *http.Request) (*http.Response, error) {
+				proxyCalls[2]++
+				callOrder = append(callOrder, 2)
+				return response(http.StatusTooManyRequests, firstProxyBody), nil
 			})},
 		},
-		choose: func(count int) int {
-			if count != 2 {
-				t.Fatalf("proxy count = %d, want 2", count)
+		shuffle: func(count int) []int {
+			if count != 3 {
+				t.Fatalf("proxy count = %d, want 3", count)
 			}
-			return 1
+			return []int{2, 0, 1}
 		},
 	}
 
@@ -73,11 +82,17 @@ func TestManifest429RetriesThroughSelectedProxy(t *testing.T) {
 	if resp.StatusCode != http.StatusOK {
 		t.Fatalf("status = %d, want 200", resp.StatusCode)
 	}
-	if directCalls != 1 || proxyCalls[0] != 0 || proxyCalls[1] != 1 {
-		t.Fatalf("calls direct=%d proxy=%v, want direct=1 proxy=[0 1]", directCalls, proxyCalls)
+	if directCalls != 1 || proxyCalls[0] != 1 || proxyCalls[1] != 0 || proxyCalls[2] != 1 {
+		t.Fatalf("calls direct=%d proxy=%v, want direct=1 proxy=[1 0 1]", directCalls, proxyCalls)
+	}
+	if len(callOrder) != 2 || callOrder[0] != 2 || callOrder[1] != 0 {
+		t.Fatalf("proxy call order = %v, want [2 0]", callOrder)
 	}
 	if !directBody.closed {
 		t.Fatal("direct 429 response body was not closed after proxy succeeded")
+	}
+	if !firstProxyBody.closed {
+		t.Fatal("first proxy 429 response body was not closed before the next proxy")
 	}
 }
 
@@ -104,7 +119,7 @@ func TestManifestFallbackIsLimitedToManifestMetadata(t *testing.T) {
 					proxyCalls++
 					return response(http.StatusOK, http.NoBody), nil
 				})}},
-				choose: func(int) int { return 0 },
+				shuffle: func(int) []int { return []int{0} },
 			}
 
 			req, err := http.NewRequest(tt.method, "https://registry-1.docker.io"+tt.path, nil)
@@ -135,7 +150,7 @@ func TestManifestProxyFailureReturnsOriginal429(t *testing.T) {
 		proxies: []namedTransport{{name: "socks5://proxy:1080", transport: roundTripFunc(func(req *http.Request) (*http.Response, error) {
 			return nil, errors.New("proxy unavailable")
 		})}},
-		choose: func(int) int { return 0 },
+		shuffle: func(int) []int { return []int{0} },
 	}
 
 	req, err := http.NewRequest(http.MethodHead, "https://registry-1.docker.io/v2/library/node/manifests/latest", nil)
