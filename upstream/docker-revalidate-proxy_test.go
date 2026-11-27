@@ -4,6 +4,7 @@ import (
 	"errors"
 	"io"
 	"net/http"
+	"os"
 	"strings"
 	"testing"
 )
@@ -177,5 +178,38 @@ func TestManifestProxyListRejectsUnsupportedScheme(t *testing.T) {
 	_, err := newManifestFallbackTransport(direct, "ftp://proxy.example:21")
 	if err == nil {
 		t.Fatal("unsupported proxy scheme was accepted")
+	}
+}
+
+func TestManifest429FallbackIntegration(t *testing.T) {
+	if os.Getenv("REGISTRY_MANIFEST_PROXY_INTEGRATION") != "1" {
+		t.Skip("set REGISTRY_MANIFEST_PROXY_INTEGRATION=1 to use the configured proxy")
+	}
+	proxyList := os.Getenv(manifestProxiesEnv)
+	if proxyList == "" {
+		t.Fatalf("%s is required for integration testing", manifestProxiesEnv)
+	}
+
+	direct := http.DefaultTransport.(*http.Transport).Clone()
+	transport, err := newManifestFallbackTransport(direct, proxyList)
+	if err != nil {
+		t.Fatal(err)
+	}
+	transport.direct = roundTripFunc(func(req *http.Request) (*http.Response, error) {
+		return response(http.StatusTooManyRequests, http.NoBody), nil
+	})
+
+	req, err := http.NewRequest(http.MethodGet, "https://registry-1.docker.io/v2/library/busybox/manifests/latest", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp, err := transport.RoundTrip(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+
+	if resp.StatusCode != http.StatusUnauthorized {
+		t.Fatalf("status = %d, want 401 from Docker Hub through proxy", resp.StatusCode)
 	}
 }
