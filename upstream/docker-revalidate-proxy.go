@@ -2,12 +2,58 @@ package main
 
 import (
 	"log"
+	"math/rand"
 	"net/http"
 	"net/http/httputil"
 	"net/url"
+	"strings"
 )
 
 var logger = log.Default()
+
+type namedTransport struct {
+	name      string
+	transport http.RoundTripper
+}
+
+type manifestFallbackTransport struct {
+	direct  http.RoundTripper
+	proxies []namedTransport
+	choose  func(int) int
+}
+
+func isManifestMetadataRequest(req *http.Request) bool {
+	if req.Method != http.MethodGet && req.Method != http.MethodHead {
+		return false
+	}
+	path := strings.TrimPrefix(req.URL.Path, "/v2/")
+	repository, reference, found := strings.Cut(path, "/manifests/")
+	return found && repository != "" && reference != "" && !strings.Contains(reference, "/")
+}
+
+func (transport *manifestFallbackTransport) RoundTrip(req *http.Request) (*http.Response, error) {
+	resp, err := transport.direct.RoundTrip(req)
+	if err != nil || resp.StatusCode != http.StatusTooManyRequests || len(transport.proxies) == 0 || !isManifestMetadataRequest(req) {
+		return resp, err
+	}
+
+	choose := transport.choose
+	if choose == nil {
+		choose = rand.Intn
+	}
+	proxy := transport.proxies[choose(len(transport.proxies))]
+	logger.Printf("manifest upstream rate limited; retrying through proxy %s", proxy.name)
+
+	proxyResp, proxyErr := proxy.transport.RoundTrip(req.Clone(req.Context()))
+	if proxyErr != nil {
+		logger.Printf("manifest proxy %s failed: %v", proxy.name, proxyErr)
+		return resp, nil
+	}
+	if resp.Body != nil {
+		resp.Body.Close()
+	}
+	return proxyResp, nil
+}
 
 type RevalidateWithHEAD struct {
 	DefaultTransport http.RoundTripper
