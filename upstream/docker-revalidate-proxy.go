@@ -1,15 +1,19 @@
 package main
 
 import (
+	"fmt"
 	"log"
 	"math/rand"
 	"net/http"
 	"net/http/httputil"
 	"net/url"
+	"os"
 	"strings"
 )
 
 var logger = log.Default()
+
+const manifestProxiesEnv = "REGISTRY_MANIFEST_PROXIES"
 
 type namedTransport struct {
 	name      string
@@ -20,6 +24,30 @@ type manifestFallbackTransport struct {
 	direct  http.RoundTripper
 	proxies []namedTransport
 	choose  func(int) int
+}
+
+func newManifestFallbackTransport(direct *http.Transport, rawProxyList string) (*manifestFallbackTransport, error) {
+	transport := &manifestFallbackTransport{direct: direct}
+	proxyValues := strings.Fields(strings.ReplaceAll(rawProxyList, ",", " "))
+	for index, value := range proxyValues {
+		proxyURL, err := url.Parse(value)
+		if err != nil || proxyURL.Host == "" {
+			return nil, fmt.Errorf("manifest proxy %d is not a valid URL", index+1)
+		}
+		switch proxyURL.Scheme {
+		case "http", "https", "socks5", "socks5h":
+		default:
+			return nil, fmt.Errorf("manifest proxy %d uses unsupported scheme %q", index+1, proxyURL.Scheme)
+		}
+
+		proxyTransport := direct.Clone()
+		proxyTransport.Proxy = http.ProxyURL(proxyURL)
+		transport.proxies = append(transport.proxies, namedTransport{
+			name:      proxyURL.Scheme + "://" + proxyURL.Host,
+			transport: proxyTransport,
+		})
+	}
+	return transport, nil
 }
 
 func isManifestMetadataRequest(req *http.Request) bool {
@@ -103,7 +131,7 @@ func (self *RevalidateWithHEAD) RoundTrip(req *http.Request) (*http.Response, er
 	return self.LogRoundTrip(req)
 }
 
-func newDockerReverseProxy(target *url.URL) *httputil.ReverseProxy {
+func newDockerReverseProxy(target *url.URL, transport http.RoundTripper) *httputil.ReverseProxy {
 	r := httputil.NewSingleHostReverseProxy(target)
 	//r.BufferPool = &proxyPool{}
 	old := r.Director
@@ -114,7 +142,7 @@ func newDockerReverseProxy(target *url.URL) *httputil.ReverseProxy {
 		req.Host = target.Host
 	}
 	r.Transport = &RevalidateWithHEAD{
-		DefaultTransport: http.DefaultTransport,
+		DefaultTransport: transport,
 	}
 
 	return r
@@ -124,7 +152,15 @@ func main() {
 	localAddr := "127.0.0.1:5000"
 
 	dockerURL, _ := url.Parse("https://registry-1.docker.io")
-	dockerReverse := newDockerReverseProxy(dockerURL)
+	directTransport := http.DefaultTransport.(*http.Transport).Clone()
+	manifestTransport, err := newManifestFallbackTransport(directTransport, os.Getenv(manifestProxiesEnv))
+	if err != nil {
+		logger.Fatalf("invalid %s: %v", manifestProxiesEnv, err)
+	}
+	if len(manifestTransport.proxies) != 0 {
+		logger.Printf("manifest proxy fallback enabled with %d proxies", len(manifestTransport.proxies))
+	}
+	dockerReverse := newDockerReverseProxy(dockerURL, manifestTransport)
 	proxyServer := &http.Server{
 		Addr:    localAddr,
 		Handler: dockerReverse,
